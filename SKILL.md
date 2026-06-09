@@ -36,8 +36,20 @@ For brevity below, alias once per session:
 ZIPPER="bash ~/.claude/skills/graphify-zipper/pyrun.sh _zipper.py"
 ```
 
-All subcommands accept `--zip <path>` (default `graphify-out.zip` in cwd)
-and query subcommands accept `--json` for machine-readable output.
+All subcommands accept `--zip <path>` (default `graphify-out.zip` in cwd),
+and `--json` gives machine-readable output. These global flags are
+position-independent — `--zip x explain Foo` and `explain Foo --zip x`
+both work. Query commands can also read the extracted directory instead of
+the archive with `--source dir --zip graphify-out` (handy right after an
+extract, before recompress).
+
+Note on `--zip` + `--method`: the output *extension* is chosen by the
+codec, not by `--zip`. `--zip` sets the path/stem; `compress --method ppmd`
+writes `<stem>.7z`, `--method zpaq` writes `<stem>.zpaq`, `--method zip`
+writes `<stem>.zip`. Prior archives of the same stem in other codec
+extensions are removed so the reader never resolves a stale sibling. The
+reader auto-detects format by content (magic bytes), so a default
+`graphify-out.zip` query transparently finds the `.7z`/`.zpaq` it produced.
 
 ## Path 1 — Query without extracting (default for read-only work)
 
@@ -153,10 +165,11 @@ ppmd → 7z LZMA2 → ZIP_LZMA
 
 Each fallback prints a `WARNING:` line so you know what happened.
 
-> **Requires `py7zr`** for `7z`/`ppmd`: `pip install py7zr` (not bundled).
-> On systems with externally-managed Python, use
-> `uv pip install --system --break-system-packages py7zr` or a venv.
-> Without it, both methods fall back to ZIP_LZMA with a warning.
+> **`7z`/`ppmd` need `py7zr`** (not bundled). On first use the wrapper
+> auto-installs it (`pip`, then `pip --break-system-packages`, then `uv`).
+> If every install path fails, both methods fall back to ZIP_LZMA with a
+> warning. To pre-install manually on externally-managed Python:
+> `uv pip install --system --break-system-packages py7zr` or use a venv.
 
 It refuses to zip a directory missing `graph.json` (catches the "empty
 rebuild" trap) and pre-deletes the target so partial output doesn't
@@ -187,14 +200,17 @@ the "already exists" guardrail above.
 
 ## Sanity check after recompress
 
-The wrapper prints the new archive size. To verify the inner path:
+The wrapper prints the new archive size. To verify the graph is readable
+(works for any codec — it auto-resolves `.zip`/`.7z`/`.zpaq` by content):
 
 ```bash
-python3 -c "import zipfile; z=zipfile.ZipFile('graphify-out.zip'); print('graphify-out/graph.json' in z.namelist())"
+$ZIPPER providers        # or any query; non-error output confirms graph.json loads
 ```
 
-If it prints `False`, do NOT commit — investigate why the rebuild
-produced no graph.
+If it errors with `graph.json missing` / `not found`, do NOT commit —
+investigate why the rebuild produced no graph. (The compress step already
+runs an integrity check and refuses a dir missing `graph.json`, so this is
+a belt-and-suspenders confirmation.)
 
 ## Optional fallback: 7z
 

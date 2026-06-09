@@ -131,6 +131,32 @@ def _resolve_archive(path: str | Path) -> Path:
     raise ZipperError(f"{p} not found")
 
 
+# Archive magic bytes. The filename suffix is advisory only — a `graphify-out.zip`
+# written by an earlier buggy build can actually hold 7z bytes, so dispatch on
+# content. 7z and zip have stable magic; zpaq has no reliable short signature,
+# so it's the suffix-based fallback (writer now always names zpaq output `.zpaq`).
+_MAGIC_7Z = b"7z\xbc\xaf\x27\x1c"
+_MAGIC_ZIP = b"PK"
+
+
+def _detect_format(archive: Path) -> str:
+    """Return '7z' | 'zip' | 'zpaq' from file content, falling back to suffix."""
+    try:
+        with open(archive, "rb") as f:
+            head = f.read(6)
+    except OSError as e:
+        raise ZipperError(f"cannot read {archive}: {e}") from e
+    if head.startswith(_MAGIC_7Z):
+        return "7z"
+    if head.startswith(_MAGIC_ZIP):
+        return "zip"
+    if archive.suffix == ".zpaq":
+        return "zpaq"
+    # Unknown magic, non-.zpaq name: trust the suffix so the error surfaces in
+    # the right codec path rather than guessing.
+    return {".7z": "7z", ".zpaq": "zpaq"}.get(archive.suffix, "zip")
+
+
 def _zpaq_bin() -> str | None:
     """Locate zpaq binary."""
     return shutil.which("zpaq")
@@ -139,10 +165,11 @@ def _zpaq_bin() -> str | None:
 @contextmanager
 def _open_inner(archive: Path, inner: str) -> Iterator[bytes]:
     """Yield raw bytes of `inner` inside archive (zip, 7z, or zpaq)."""
-    if archive.suffix == ".7z":
+    fmt = _detect_format(archive)
+    if fmt == "7z":
         py7zr = _ensure_py7zr()
         if py7zr is None:
-            raise ZipperError("py7zr required to read .7z files (auto-install failed)")
+            raise ZipperError("py7zr required to read 7z archives (auto-install failed)")
         with py7zr.SevenZipFile(archive, "r") as z7, tempfile.TemporaryDirectory() as tmp:
             z7.extract(path=tmp, targets=[inner])
             target = Path(tmp) / inner
@@ -150,7 +177,7 @@ def _open_inner(archive: Path, inner: str) -> Iterator[bytes]:
                 raise ZipperError(f"{inner} not in {archive}")
             yield target.read_bytes()
         return
-    if archive.suffix == ".zpaq":
+    if fmt == "zpaq":
         zpaq = _zpaq_bin()
         if zpaq is None:
             raise ZipperError("zpaq binary required to read .zpaq files (install via apt)")
@@ -187,14 +214,15 @@ def load_graph(zip_path: str, *, inner: str = DEFAULT_INNER, source: str = "zip"
 
 
 def _extract_archive(archive: Path, out_dir: Path) -> None:
-    if archive.suffix == ".7z":
+    fmt = _detect_format(archive)
+    if fmt == "7z":
         py7zr = _ensure_py7zr()
         if py7zr is None:
-            raise ZipperError("py7zr required to extract .7z files (auto-install failed)")
+            raise ZipperError("py7zr required to extract 7z archives (auto-install failed)")
         with py7zr.SevenZipFile(archive, "r") as z7:
             z7.extractall(out_dir)
         return
-    if archive.suffix == ".zpaq":
+    if fmt == "zpaq":
         zpaq = _zpaq_bin()
         if zpaq is None:
             raise ZipperError("zpaq binary required to extract .zpaq files (install via apt)")
@@ -541,8 +569,20 @@ def cmd_compress(args, _data=None) -> None:
         raise ZipperError(f"source {src_dir} not found")
     if not (src_dir / "graph.json").exists():
         raise ZipperError(f"{src_dir}/graph.json missing - refusing to zip empty/stale dir")
-    if zip_path.exists():
-        zip_path.unlink()
+
+    # The committed archive is one logical artifact (`graphify-out.*`). The output
+    # extension is chosen by the codec that actually succeeds (set below), not by
+    # whatever the user passed to --zip. Strip the user suffix to a stem and clear
+    # every prior codec variant so the reader's auto-resolve never finds a stale
+    # sibling of a different format.
+    base = zip_path.with_suffix("")
+    for ext in (".zip", ".7z", ".zpaq"):
+        sib = base.with_suffix(ext)
+        if sib.exists():
+            sib.unlink()
+    out_7z = base.with_suffix(".7z")
+    out_zpaq = base.with_suffix(".zpaq")
+    out_zip = base.with_suffix(".zip")
 
     # Sort files: workaround for py7zr PPMd corruption with unsorted file order
     # on large archives. See bug report in handoff.md.
@@ -556,7 +596,7 @@ def cmd_compress(args, _data=None) -> None:
             parts.append(f"minified {stats['minified']} JSON (~{stats['bytes_saved_minify']/1024:.0f} KB)")
         return " [lean: " + ", ".join(parts) + "]"
 
-    def _try_7z(label: str, filters: list[dict], *, skip_derived: bool, minify_json: bool) -> bool:
+    def _try_7z(out: Path, label: str, filters: list[dict], *, skip_derived: bool, minify_json: bool) -> bool:
         """Prepare + compress + integrity check. Returns True on success."""
         prepared, stats = _prepare_files(files, src_dir, skip_derived=skip_derived, minify_json=minify_json)
         with tempfile.TemporaryDirectory() as staging_root:
@@ -568,24 +608,24 @@ def cmd_compress(args, _data=None) -> None:
                 dest.write_bytes(data)
                 staged.append((dest, arcname))
             try:
-                with py7zr.SevenZipFile(zip_path, "w", filters=filters) as z7:
+                with py7zr.SevenZipFile(out, "w", filters=filters) as z7:
                     for src_path, arcname in staged:
                         z7.write(src_path, arcname)
             except Exception as e:
                 print(f"{label} failed: {e}; trying next codec")
-                if zip_path.exists():
-                    zip_path.unlink()
+                if out.exists():
+                    out.unlink()
                 return False
-        if _verify_7z(zip_path):
-            size = zip_path.stat().st_size
+        if _verify_7z(out):
+            size = out.stat().st_size
             note = _lean_note(stats) if (skip_derived or minify_json) else ""
-            print(f"compressed {src_dir} -> {zip_path} ({size:,} bytes, {label}){note}")
+            print(f"compressed {src_dir} -> {out} ({size:,} bytes, {label}){note}")
             return True
         print(f"WARNING: {label} archive failed integrity check; trying next codec")
-        zip_path.unlink()
+        out.unlink()
         return False
 
-    def _try_zpaq(label: str, *, skip_derived: bool, minify_json: bool) -> bool:
+    def _try_zpaq(out: Path, label: str, *, skip_derived: bool, minify_json: bool) -> bool:
         """Compress lean files with zpaq -m5 + integrity check."""
         zpaq = _zpaq_bin()
         if zpaq is None:
@@ -602,30 +642,30 @@ def cmd_compress(args, _data=None) -> None:
                 arcnames.append(arcname)
             try:
                 r = subprocess.run(
-                    [zpaq, "a", str(zip_path.resolve()), *sorted(arcnames), "-m5"],
+                    [zpaq, "a", str(out.resolve()), *sorted(arcnames), "-m5"],
                     cwd=staging, capture_output=True, text=True, timeout=1800,
                 )
                 if r.returncode != 0:
                     print(f"{label} failed: {r.stderr[-200:]}; trying next codec")
-                    if zip_path.exists():
-                        zip_path.unlink()
+                    if out.exists():
+                        out.unlink()
                     return False
             except subprocess.TimeoutExpired:
                 print(f"{label} timed out; trying next codec")
-                if zip_path.exists():
-                    zip_path.unlink()
+                if out.exists():
+                    out.unlink()
                 return False
-        if _verify_zpaq(zip_path):
-            size = zip_path.stat().st_size
+        if _verify_zpaq(out):
+            size = out.stat().st_size
             note = _lean_note(stats) if (skip_derived or minify_json) else ""
-            print(f"compressed {src_dir} -> {zip_path} ({size:,} bytes, {label}){note}")
+            print(f"compressed {src_dir} -> {out} ({size:,} bytes, {label}){note}")
             return True
         print(f"WARNING: {label} archive failed integrity check; trying next codec")
-        zip_path.unlink()
+        out.unlink()
         return False
 
     if args.method == "zpaq":
-        if _try_zpaq("zpaq -m5" + (" + lean" if args.lean else ""), skip_derived=args.lean, minify_json=args.lean):
+        if _try_zpaq(out_zpaq, "zpaq -m5" + (" + lean" if args.lean else ""), skip_derived=args.lean, minify_json=args.lean):
             return
         print("zpaq compression failed, falling back to PPMd")
         args.method = "ppmd"  # cascade to py7zr path
@@ -652,18 +692,19 @@ def cmd_compress(args, _data=None) -> None:
             else:
                 attempts.append(("7z LZMA2",                      LZMA2, False, False))
             for label, filters, skip_d, minify in attempts:
-                if _try_7z(label, filters, skip_derived=skip_d, minify_json=minify):
+                if _try_7z(out_7z, label, filters, skip_derived=skip_d, minify_json=minify):
                     return
             print("all py7zr methods failed/corrupted, falling back to ZIP_LZMA")
 
-    # ZIP_LZMA fallback. Apply lean prep here too.
+    # ZIP_LZMA fallback. Apply lean prep here too. Always written as `.zip` so the
+    # name matches the actual format even when we cascaded down from 7z/zpaq.
     prepared, stats = _prepare_files(files, src_dir, skip_derived=args.lean, minify_json=args.lean)
 
-    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_LZMA, compresslevel=9) as z:
+    with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_LZMA, compresslevel=9) as z:
         for arcname, data in prepared:
             z.writestr(arcname, data)
-    size = zip_path.stat().st_size
-    print(f"compressed {src_dir} -> {zip_path} ({size:,} bytes, LZMA level 9){_lean_note(stats)}")
+    size = out_zip.stat().st_size
+    print(f"compressed {src_dir} -> {out_zip} ({size:,} bytes, LZMA level 9){_lean_note(stats)}")
 
 
 # ---------- output ----------
@@ -751,40 +792,51 @@ def _build_parser() -> argparse.ArgumentParser:
         prog="graphify-zipper",
         description="Query + extract + compress graphify-out archives.",
     )
+    # Global flags live on the top-level parser (so `--zip X explain ...` works)
+    # AND on every subparser via `parents=[glob]` with SUPPRESS defaults (so
+    # `explain ... --zip X` works too). SUPPRESS means an absent subparser copy
+    # leaves the top-level value untouched instead of clobbering it with a default.
     p.add_argument("--zip", default=DEFAULT_ZIP, help=f"archive path (default: {DEFAULT_ZIP})")
     p.add_argument("--source", default="zip", choices=["zip", "dir"],
                    help="read from archive (default) or graphify-out/ dir")
     p.add_argument("--json", action="store_true", help="JSON output")
+
+    glob = argparse.ArgumentParser(add_help=False)
+    glob.add_argument("--zip", default=argparse.SUPPRESS, help=f"archive path (default: {DEFAULT_ZIP})")
+    glob.add_argument("--source", default=argparse.SUPPRESS, choices=["zip", "dir"],
+                      help="read from archive (default) or graphify-out/ dir")
+    glob.add_argument("--json", default=argparse.SUPPRESS, action="store_true", help="JSON output")
+
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    pq = sub.add_parser("query", help="BFS traversal from best-matching nodes")
+    pq = sub.add_parser("query", parents=[glob], help="BFS traversal from best-matching nodes")
     pq.add_argument("question")
     pq.add_argument("--depth", type=int, default=2, help="BFS depth (default: 2)")
     pq.set_defaults(func=cmd_query, needs_graph=True)
 
-    pe = sub.add_parser("explain", help="node + outgoing/incoming edges (preferred)")
+    pe = sub.add_parser("explain", parents=[glob], help="node + outgoing/incoming edges (preferred)")
     pe.add_argument("node")
     pe.set_defaults(func=cmd_explain, needs_graph=True)
 
-    pf = sub.add_parser("find", help="rank nodes by terms (last resort)")
+    pf = sub.add_parser("find", parents=[glob], help="rank nodes by terms (last resort)")
     pf.add_argument("terms", nargs="+")
     pf.add_argument("--limit", type=int, default=15)
     pf.set_defaults(func=cmd_find, needs_graph=True)
 
-    pp = sub.add_parser("path", help="shortest path between two nodes")
+    pp = sub.add_parser("path", parents=[glob], help="shortest path between two nodes")
     pp.add_argument("a")
     pp.add_argument("b")
     pp.set_defaults(func=cmd_path, needs_graph=True)
 
-    pv = sub.add_parser("providers", help="list provider source files")
+    pv = sub.add_parser("providers", parents=[glob], help="list provider source files")
     pv.set_defaults(func=cmd_providers, needs_graph=True)
 
-    px = sub.add_parser("extract", help="unzip archive into a directory")
+    px = sub.add_parser("extract", parents=[glob], help="unzip archive into a directory")
     px.add_argument("--dir", default=".", help="target dir (default: cwd)")
     px.add_argument("--force", action="store_true", help="overwrite existing graphify-out/")
     px.set_defaults(func=cmd_extract, needs_graph=False)
 
-    pc = sub.add_parser("compress", help="build archive from graphify-out/")
+    pc = sub.add_parser("compress", parents=[glob], help="build archive from graphify-out/")
     pc.add_argument("--dir", default=DEFAULT_DIR, help="source dir (default: graphify-out)")
     pc.add_argument("--method", default="zip", choices=["zip", "7z", "ppmd", "zpaq"],
                     help="zip=ZIP_LZMA (default), 7z=py7zr LZMA2, ppmd=py7zr PPMd, "

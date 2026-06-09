@@ -52,7 +52,10 @@ $ZIPPER compress --method ppmd --lean  # PPMd + drop derived files + minify JSON
 $ZIPPER compress --method zpaq --lean  # zpaq -m5 + lean (smallest for dense backend repos >50 KB)
 ```
 
-All subcommands accept `--zip <path>` (default `graphify-out.zip`). Query subcommands accept `--json` and `--limit N`.
+All subcommands accept `--zip <path>` (default `graphify-out.zip`) and `--json`; `find` adds `--limit N`, `query` adds `--depth N`. The global flags (`--zip`, `--source`, `--json`) are position-independent — they work before *or* after the subcommand. Queries can read the extracted dir instead of the archive with `--source dir --zip graphify-out`.
+
+> [!NOTE]
+> `compress` picks the output extension from `--method`, not from `--zip` — `--method ppmd`/`7z` writes `<stem>.7z`, `--method zpaq` writes `<stem>.zpaq`, default writes `<stem>.zip`. Prior archives of the same stem in other extensions are removed so reads never hit a stale sibling. The reader detects format by content (magic bytes), so legacy archives misnamed by older builds still read correctly.
 
 > [!TIP]
 > Always start with `explain`. It picks the top-scoring node by the same algorithm `find` uses, then expands the neighborhood (edges, relations, sources). Drop to `find` only when `explain` exits with `no node matches` — then re-run `explain` on the best hit. `find` alone has no edges.
@@ -221,9 +224,11 @@ The skill auto-activates on:
 
 - Python 3.10+ (auto-detected by `pyrun.sh`)
 - A repo that commits `graphify-out.zip` / `graphify-out.7z` and gitignores `graphify-out/`
-- `py7zr` (optional) — only needed for `--method 7z` / `--method ppmd` compression and `.7z` read.
-  Install with `pip install py7zr`. On externally-managed Python systems
-  use `uv pip install --system --break-system-packages py7zr` or a venv.
+- `py7zr` (optional) — only needed for `--method 7z` / `--method ppmd` compression and 7z read.
+  The wrapper auto-installs it on first use (`pip`, then `--break-system-packages`, then `uv`);
+  if all paths fail it falls back to ZIP_LZMA with a warning. To pre-install on
+  externally-managed Python: `uv pip install --system --break-system-packages py7zr` or a venv.
+- `zpaq` (optional) — only needed for `--method zpaq`. Install via `apt-get install zpaq`.
 
 > [!TIP]
 > External `7z` binary is **not** required. Default uses stdlib `zipfile` with `ZIP_LZMA`. With `py7zr` installed, `--method 7z` produces `.7z` archives ~45% smaller, and `--method ppmd` produces ~62% smaller archives on text/JSON-heavy corpora.
