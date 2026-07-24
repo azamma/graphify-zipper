@@ -13,7 +13,7 @@ Built for context-mesh repos that hold many service graphs side by side: query t
 - **Zero-extract queries** — `query`, `explain`, `path`, `providers`, `find` read straight from the zip/7z archive.
 - **Rich query output** — node `source_location`, `community`, edge `confidence` + `confidence_score`; BFS with per-start visited sets matches native `graphify query` node counts.
 - **Safe extract / recompress** — refuses to clobber an existing `graphify-out/` and refuses to zip a directory missing `graph.json`.
-- **Stdlib by default** — bundled `_zipper.py` needs no external dependencies; `pyrun.sh` auto-detects a 3.10+ interpreter.
+- **Stdlib by default** — bundled `_zipper.py` needs no external dependencies for the `zip` method; `pyrun.sh` runs it via `uv run`, which provisions a 3.10+ interpreter (and `py7zr`, on demand) automatically.
 - **7z LZMA2 / PPMd / zpaq support** — `--method 7z` uses `py7zr` LZMA2 (~45% smaller than BZip2); `--method ppmd` uses PPMd order=32 mem=29 (~62% smaller, best single-codec for text/JSON); `--method zpaq` uses zpaq -m5 (~20% smaller than PPMd on dense backend repos >50 KB, ~14x slower).
 - **`--lean` preprocessing** — drops regeneratable files (`graph.html`, `GRAPH_REPORT.md`, `obsidian/`, `*.svg`, `*.graphml`) and minifies JSON. Stacks with any codec for an extra ~5-15% reduction.
 - **Integrity-checked output** — every archive verified post-write via `7z t` (or `py7zr.testzip()` fallback) and auto-retries with next codec on corruption.
@@ -222,12 +222,18 @@ The skill auto-activates on:
 
 ## Requirements
 
-- Python 3.10+ (auto-detected by `pyrun.sh`)
+- [`uv`](https://docs.astral.sh/uv/) — `pyrun.sh` runs `_zipper.py` via `uv run`, which
+  provisions a matching 3.10+ Python automatically (no local interpreter setup needed).
+  If `uv` isn't installed, `pyrun.sh` exits with install instructions instead of
+  falling back to `python3`/`python` — install it, then re-run:
+  ```bash
+  curl -LsSf https://astral.sh/uv/install.sh | sh        # macOS/Linux
+  powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"  # Windows
+  ```
 - A repo that commits `graphify-out.zip` / `graphify-out.7z` and gitignores `graphify-out/`
 - `py7zr` (optional) — only needed for `--method 7z` / `--method ppmd` compression and 7z read.
-  The wrapper auto-installs it on first use (`pip`, then `--break-system-packages`, then `uv`);
-  if all paths fail it falls back to ZIP_LZMA with a warning. To pre-install on
-  externally-managed Python: `uv pip install --system --break-system-packages py7zr` or a venv.
+  Declared as a script dependency in `_zipper.py`, so `uv run` installs it automatically
+  on first use — no manual `pip install` step.
 - `zpaq` (optional) — only needed for `--method zpaq`. Install via `apt-get install zpaq`.
 
 > [!TIP]

@@ -1,47 +1,32 @@
 #!/usr/bin/env bash
-# Cross-platform Python launcher for graphify-zipper scripts.
+# Cross-platform launcher for graphify-zipper scripts via `uv run`.
 #
-# Detects a working Python >= 3.10 interpreter and caches its path in
-# `.python_bin` next to this script. Subsequent invocations skip detection.
+# `uv` resolves and provisions the Python interpreter itself (downloading
+# a suitable 3.10+ build on demand if none is available), so this script
+# no longer needs to detect or cache a system `python3`/`python`.
+# `_zipper.py` declares `requires-python = ">=3.10"` via PEP 723 inline
+# script metadata, which `uv run` honors automatically.
 #
 # Usage:
 #   bash pyrun.sh <script.py> [args...]
-#
-# Detection order: cached .python_bin → python3 → python → py -3.
-# Requires Python 3.10+ (codebase uses PEP-604 `dict | None` syntax).
 
 set -e
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CACHE="$DIR/.python_bin"
 
-check_py() {
-  $* -c "import sys; sys.exit(0 if sys.version_info >= (3,10) else 1)" >/dev/null 2>&1
-}
+if ! command -v uv >/dev/null 2>&1; then
+  cat >&2 <<'EOF'
+graphify-zipper: 'uv' is required but was not found on PATH.
 
-PY=""
-if [ -f "$CACHE" ]; then
-  PY="$(cat "$CACHE")"
-  check_py $PY || PY=""
-fi
+Ask the user to install it, then re-run this command:
+  macOS / Linux : curl -LsSf https://astral.sh/uv/install.sh | sh
+  Windows       : powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+  Or            : pipx install uv   /   pip install uv
 
-if [ -z "$PY" ]; then
-  for cand in python3 python; do
-    if command -v "$cand" >/dev/null 2>&1 && check_py "$cand"; then
-      PY="$cand"
-      break
-    fi
-  done
-  if [ -z "$PY" ] && command -v py >/dev/null 2>&1 && check_py py -3; then
-    PY="py -3"
-  fi
-  if [ -z "$PY" ]; then
-    echo "graphify-zipper: no Python 3.10+ interpreter found" >&2
-    echo "Tried: python3, python, py -3" >&2
-    exit 2
-  fi
-  echo "$PY" > "$CACHE"
+Docs: https://docs.astral.sh/uv/getting-started/installation/
+EOF
+  exit 2
 fi
 
 SCRIPT="$1"; shift
-exec $PY "$DIR/$SCRIPT" "$@"
+exec uv run "$DIR/$SCRIPT" "$@"

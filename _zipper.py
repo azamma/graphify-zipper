@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["py7zr"]
+# ///
 """graphify-zipper: query + extract + compress graphify-out archives.
 
 Subcommands:
@@ -80,43 +84,23 @@ class ZipperError(Exception):
 
 # ---------- archive reading ----------
 
-_PY7ZR_AUTO_INSTALL_ATTEMPTED = False
-
-
 def _ensure_py7zr():
-    """Import py7zr; on first ImportError, try to auto-install. Returns module or None."""
-    global _PY7ZR_AUTO_INSTALL_ATTEMPTED
+    """Import py7zr. Returns module or None.
+
+    `uv run` provisions py7zr automatically from this script's PEP 723
+    `dependencies` metadata, so this only fails when invoked outside that
+    path (e.g. a bare `python3 _zipper.py` rather than `pyrun.sh`/`uv run`).
+    """
     try:
         import py7zr
         return py7zr
     except ImportError:
-        pass
-    if _PY7ZR_AUTO_INSTALL_ATTEMPTED:
+        print(
+            "py7zr not available. Invoke via pyrun.sh (uv run) so it is "
+            "auto-provisioned, or install manually: uv pip install py7zr",
+            file=sys.stderr,
+        )
         return None
-    _PY7ZR_AUTO_INSTALL_ATTEMPTED = True
-    print("py7zr not found, attempting auto-install...", file=sys.stderr)
-    # Try install strategies in order of preference
-    attempts: list[list[str]] = [
-        [sys.executable, "-m", "pip", "install", "-q", "py7zr"],
-        [sys.executable, "-m", "pip", "install", "-q", "--break-system-packages", "py7zr"],
-    ]
-    uv = shutil.which("uv")
-    if uv:
-        attempts.append([uv, "pip", "install", "--system", "--break-system-packages", "py7zr"])
-    for cmd in attempts:
-        try:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
-            if r.returncode == 0:
-                try:
-                    import py7zr  # type: ignore
-                    print(f"py7zr installed via: {' '.join(cmd[:3])}", file=sys.stderr)
-                    return py7zr
-                except ImportError:
-                    continue
-        except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
-            continue
-    print("py7zr auto-install failed. Install manually: pip install py7zr", file=sys.stderr)
-    return None
 
 
 def _resolve_archive(path: str | Path) -> Path:

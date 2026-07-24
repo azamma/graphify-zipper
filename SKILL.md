@@ -20,11 +20,25 @@ Three responsibilities:
 
 ## How to invoke the bundled wrapper
 
-The skill ships `_zipper.py` (stdlib-only) + `pyrun.sh` (cross-platform
-Python launcher that auto-detects and caches a 3.10+ interpreter).
+The skill ships `_zipper.py` (stdlib-only for the `zip` method) +
+`pyrun.sh` (cross-platform launcher that runs it via `uv run`).
 **Always invoke through `pyrun.sh`** — never call `python3 _zipper.py`
-directly. The launcher handles WSL/macOS/Windows interpreter differences
-and caches the resolved path in `.python_bin` next to the script.
+directly. `uv` resolves and provisions the Python interpreter itself
+(3.10+, per `_zipper.py`'s PEP 723 `requires-python` metadata) and
+auto-installs `py7zr` on demand (declared as a script dependency), so
+there's no interpreter detection or manual `pip install` step across
+WSL/macOS/Windows.
+
+If `uv` is not on PATH, `pyrun.sh` exits with install instructions
+instead of falling back to `python3`/`python`. **Tell the user to
+install `uv`** (do not attempt a silent workaround):
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh        # macOS/Linux
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"  # Windows
+```
+
+Docs: https://docs.astral.sh/uv/getting-started/installation/
 
 ```bash
 bash ~/.claude/skills/graphify-zipper/pyrun.sh _zipper.py <subcommand> [args]
@@ -165,11 +179,11 @@ ppmd → 7z LZMA2 → ZIP_LZMA
 
 Each fallback prints a `WARNING:` line so you know what happened.
 
-> **`7z`/`ppmd` need `py7zr`** (not bundled). On first use the wrapper
-> auto-installs it (`pip`, then `pip --break-system-packages`, then `uv`).
-> If every install path fails, both methods fall back to ZIP_LZMA with a
-> warning. To pre-install manually on externally-managed Python:
-> `uv pip install --system --break-system-packages py7zr` or use a venv.
+> **`7z`/`ppmd` need `py7zr`** (not bundled). Since invocation goes through
+> `uv run`, `uv` provisions `py7zr` automatically from `_zipper.py`'s
+> PEP 723 script metadata — no manual install needed. If `_zipper.py` is
+> ever run outside `pyrun.sh`/`uv run` and `py7zr` is missing, both
+> methods fall back to ZIP_LZMA with a warning.
 
 It refuses to zip a directory missing `graph.json` (catches the "empty
 rebuild" trap) and pre-deletes the target so partial output doesn't
